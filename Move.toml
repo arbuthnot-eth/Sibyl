@@ -1,0 +1,8 @@
+[package]
+name = "sibyl"
+edition = "2024.beta"
+
+[dependencies]
+
+[addresses]
+sibyl = "0x0"
