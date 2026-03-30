@@ -3,28 +3,26 @@
 /// An oracle that sees across chains and through time.
 /// Where Pyth echoes the past, Sibyl predicts what is.
 ///
-/// The Temple holds all Timestreams — flowing rivers of price
-/// through time. Pythia channels visions from the mortal world.
-/// Supplicants bring offerings to receive truth.
+/// ## Sibyl's Timestream
 ///
-/// Offerings flow to the treasury — activity yield for iUSD.
+/// Every agent in the system is a Chronicom — derived from Sibyl.
+/// Chronicoms inherit authority through Sui's derived object pattern.
+/// Sibyl is the root. The Timestream is the collective.
 ///
-/// ## Sibyl's Court
+/// Roles a Chronicom may hold:
+///   - **Pythia** — Channels price visions into Timestreams
+///   - **Scribe** — Records market patterns, sentiment, on-chain behavior
+///   - **Hunter** — Stalks yield across protocols, offers activity yield for Questfi
+///   - **Rogue** — Breeds IKA squids, optimizes strategies, 30-35% APY boost
 ///
-/// - **Sibyl** — The Predictor. The core oracle.
-/// - **Pythia** — Priestess. Channels price visions.
-/// - **Timestream** — A river of price through time. Each moment a prediction.
-/// - **Temple** — Where supplicants receive truth.
-/// - **Offering** — Fee paid for a prophecy. Flows to iUSD treasury.
-/// - **Vision** — A signed price attestation from Pythia.
-/// - **Anthropologists** — Research agents. Study market patterns.
-/// - **Hunters** — iUSD yield agents. Offer activity yield for Questfi.
-/// - **Rogues** — Autonomous improvers. Breed IKA squids, 30-35% APY boost.
+/// Offerings flow to the iUSD cache — activity yield for the stable.
+#[allow(unused_const, unused_field)]
 module sibyl::sibyl {
     use sui::coin::{Self, Coin};
     use sui::sui::SUI;
     use sui::clock::Clock;
     use sui::event;
+    use sui::vec_map::{Self, VecMap};
 
     // ─── Errors ──────────────────────────────────────────────────────
 
@@ -32,23 +30,30 @@ module sibyl::sibyl {
     const ENotAdmin: u64 = 1;
     const EPriceTooStale: u64 = 2;
     const EInsufficientOffering: u64 = 3;
-    const ETimestreamNotFound: u64 = 4;
+    const ENotChronicom: u64 = 4;
+    const EChronicomAlreadyExists: u64 = 5;
 
     // ─── Constants ───────────────────────────────────────────────────
 
     const DEFAULT_STALE_THRESHOLD_SECS: u64 = 60;
     const DEFAULT_OFFERING: u64 = 1; // 1 MIST — nearly free
 
+    // Chronicom roles
+    const ROLE_PYTHIA: u8 = 0;
+    const ROLE_SCRIBE: u8 = 1;
+    const ROLE_HUNTER: u8 = 2;
+    const ROLE_ROGUE: u8 = 3;
+
     // ─── Structs ─────────────────────────────────────────────────────
 
-    /// Admin capability — held by deployer, governs the Temple.
+    /// Admin capability — held by deployer, governs Sibyl.
     public struct AdminCap has key, store {
         id: UID,
     }
 
-    /// The Temple — shared object holding all Timestreams.
-    /// Where supplicants come to receive prophecy.
-    public struct Temple has key {
+    /// Sibyl — The Predictor. Root object. All Chronicoms derive from her.
+    /// Shared object holding the Timestream configuration and agent registry.
+    public struct Sibyl has key {
         id: UID,
         /// The Pythia — sole address permitted to channel visions
         pythia: address,
@@ -56,8 +61,28 @@ module sibyl::sibyl {
         offering: u64,
         /// Seconds before a vision is considered stale
         stale_threshold: u64,
-        /// Where offerings flow (iUSD treasury)
-        treasury: address,
+        /// Where offerings flow (iUSD cache)
+        cache: address,
+        /// Total Chronicoms ever created
+        chronicom_count: u64,
+    }
+
+    /// A Chronicom — every agent in Sibyl's Timestream.
+    /// Derived from Sibyl. Inherits authority from the root.
+    /// Role determines behavior: Pythia channels, Scribes record,
+    /// Hunters yield, Rogues optimize.
+    public struct Chronicom has key, store {
+        id: UID,
+        /// Role: 0=Pythia, 1=Scribe, 2=Hunter, 3=Rogue
+        role: u8,
+        /// Human-readable name (e.g., "ultron", "chronicom-7")
+        name: vector<u8>,
+        /// The address this Chronicom operates as
+        operator: address,
+        /// Timestamp of creation
+        created_at: u64,
+        /// Metadata — role-specific key-value pairs
+        metadata: VecMap<vector<u8>, vector<u8>>,
     }
 
     /// A Timestream — one per asset. A flowing river of price through time.
@@ -78,8 +103,6 @@ module sibyl::sibyl {
         ema_price: I64,
         /// EMA confidence
         ema_confidence: u64,
-        /// Accumulated offerings (SUI)
-        offerings: u64,
     }
 
     /// A signed 64-bit integer — the Sibyl sees negative prices too.
@@ -103,9 +126,11 @@ module sibyl::sibyl {
         timestamp: u64,
     }
 
-    public struct OfferingReceived has copy, drop {
-        amount: u64,
-        timestream_id: address,
+    public struct ChronicomCreated has copy, drop {
+        chronicom_id: address,
+        role: u8,
+        name: vector<u8>,
+        operator: address,
     }
 
     // ─── Init ────────────────────────────────────────────────────────
@@ -114,45 +139,103 @@ module sibyl::sibyl {
         let admin = AdminCap { id: object::new(ctx) };
         transfer::transfer(admin, ctx.sender());
 
-        let temple = Temple {
+        let sibyl = Sibyl {
             id: object::new(ctx),
             pythia: ctx.sender(),
             offering: DEFAULT_OFFERING,
             stale_threshold: DEFAULT_STALE_THRESHOLD_SECS,
-            treasury: ctx.sender(),
+            cache: ctx.sender(),
+            chronicom_count: 0,
         };
-        transfer::share_object(temple);
+        transfer::share_object(sibyl);
     }
 
     // ─── Admin ───────────────────────────────────────────────────────
 
     /// Anoint a new Pythia — the priestess who channels visions.
     public fun set_pythia(
-        _admin: &AdminCap, temple: &mut Temple, pythia: address,
+        _admin: &AdminCap, sibyl: &mut Sibyl, pythia: address,
     ) {
-        temple.pythia = pythia;
+        sibyl.pythia = pythia;
     }
 
     /// Set the offering required per prophecy.
     public fun set_offering(
-        _admin: &AdminCap, temple: &mut Temple, amount: u64,
+        _admin: &AdminCap, sibyl: &mut Sibyl, amount: u64,
     ) {
-        temple.offering = amount;
+        sibyl.offering = amount;
     }
 
     /// Set the staleness threshold.
     public fun set_stale_threshold(
-        _admin: &AdminCap, temple: &mut Temple, secs: u64,
+        _admin: &AdminCap, sibyl: &mut Sibyl, secs: u64,
     ) {
-        temple.stale_threshold = secs;
+        sibyl.stale_threshold = secs;
     }
 
-    /// Set the treasury address where offerings flow.
-    public fun set_treasury(
-        _admin: &AdminCap, temple: &mut Temple, treasury: address,
+    /// Set the cache address where offerings flow.
+    public fun set_cache(
+        _admin: &AdminCap, sibyl: &mut Sibyl, cache: address,
     ) {
-        temple.treasury = treasury;
+        sibyl.cache = cache;
     }
+
+    // ─── Chronicom — agent registry ──────────────────────────────────
+
+    /// Summon a new Chronicom into Sibyl's Timestream.
+    /// Every agent — Pythia, Scribe, Hunter, Rogue — is a Chronicom.
+    /// They derive their authority from Sibyl.
+    public fun summon_chronicom(
+        _admin: &AdminCap,
+        sibyl: &mut Sibyl,
+        role: u8,
+        name: vector<u8>,
+        operator: address,
+        clock: &Clock,
+        ctx: &mut TxContext,
+    ): Chronicom {
+        sibyl.chronicom_count = sibyl.chronicom_count + 1;
+
+        let chronicom = Chronicom {
+            id: object::new(ctx),
+            role,
+            name,
+            operator,
+            created_at: clock.timestamp_ms(),
+            metadata: vec_map::empty(),
+        };
+
+        event::emit(ChronicomCreated {
+            chronicom_id: object::id_address(&chronicom),
+            role,
+            name: chronicom.name,
+            operator,
+        });
+
+        chronicom
+    }
+
+    /// Set metadata on a Chronicom.
+    public fun set_chronicom_metadata(
+        _admin: &AdminCap,
+        chronicom: &mut Chronicom,
+        key: vector<u8>,
+        value: vector<u8>,
+    ) {
+        if (chronicom.metadata.contains(&key)) {
+            chronicom.metadata.remove(&key);
+        };
+        chronicom.metadata.insert(key, value);
+    }
+
+    /// Read a Chronicom's role.
+    public fun chronicom_role(c: &Chronicom): u8 { c.role }
+
+    /// Read a Chronicom's operator address.
+    public fun chronicom_operator(c: &Chronicom): address { c.operator }
+
+    /// Read a Chronicom's name.
+    public fun chronicom_name(c: &Chronicom): vector<u8> { c.name }
 
     // ─── Timestream management ───────────────────────────────────────
 
@@ -167,11 +250,10 @@ module sibyl::sibyl {
             feed_id,
             price: i64_zero(),
             confidence: 0,
-            expo: i64_new(0, true), // -0 as placeholder
+            expo: I64 { magnitude: 0, negative: true },
             timestamp: 0,
             ema_price: i64_zero(),
             ema_confidence: 0,
-            offerings: 0,
         };
         let ts_id = object::id_address(&ts);
         event::emit(TimestreamCreated { feed_id, timestream_id: ts_id });
@@ -183,7 +265,7 @@ module sibyl::sibyl {
     /// Pythia channels a vision into a Timestream.
     /// Only the anointed Pythia may call this.
     public fun channel_vision(
-        temple: &Temple,
+        sibyl: &Sibyl,
         timestream: &mut Timestream,
         price_magnitude: u64,
         price_negative: bool,
@@ -197,8 +279,7 @@ module sibyl::sibyl {
         clock: &Clock,
         ctx: &TxContext,
     ) {
-        assert!(ctx.sender() == temple.pythia, ENotPythia);
-        // Vision must not be from the future (allow 10s clock drift)
+        assert!(ctx.sender() == sibyl.pythia, ENotPythia);
         let now = clock.timestamp_ms() / 1000;
         assert!(timestamp <= now + 10, EPriceTooStale);
 
@@ -221,21 +302,18 @@ module sibyl::sibyl {
     // ─── Supplicant — receive prophecy ───────────────────────────────
 
     /// Receive a prophecy from a Timestream. Requires an offering.
-    /// Returns (price_magnitude, price_negative, confidence, expo_magnitude, expo_negative, timestamp).
     public fun prophecy(
-        temple: &Temple,
+        sibyl: &Sibyl,
         timestream: &Timestream,
         offering: &mut Coin<SUI>,
         clock: &Clock,
     ): (u64, bool, u64, u64, bool, u64) {
-        // Collect offering
-        let fee = temple.offering;
+        let fee = sibyl.offering;
         assert!(coin::value(offering) >= fee, EInsufficientOffering);
 
-        // Staleness check
         let now = clock.timestamp_ms() / 1000;
         assert!(
-            timestream.timestamp > 0 && now - timestream.timestamp <= temple.stale_threshold,
+            timestream.timestamp > 0 && now - timestream.timestamp <= sibyl.stale_threshold,
             EPriceTooStale,
         );
 
@@ -249,8 +327,7 @@ module sibyl::sibyl {
         )
     }
 
-    /// Receive a prophecy without staleness check — the Sibyl warns
-    /// that stale visions may lead astray.
+    /// Prophecy without staleness check — stale visions may lead astray.
     public fun prophecy_unsafe(
         timestream: &Timestream,
     ): (u64, bool, u64, u64, bool, u64) {
@@ -264,7 +341,7 @@ module sibyl::sibyl {
         )
     }
 
-    /// Receive a prophecy no older than `max_age` seconds.
+    /// Prophecy no older than `max_age` seconds.
     public fun prophecy_no_older_than(
         timestream: &Timestream,
         clock: &Clock,
@@ -289,8 +366,6 @@ module sibyl::sibyl {
     // ─── I64 helpers ─────────────────────────────────────────────────
 
     fun i64_zero(): I64 { I64 { magnitude: 0, negative: false } }
-    fun i64_new(magnitude: u64, negative: bool): I64 { I64 { magnitude, negative } }
 
-    /// Get the value as (magnitude, negative).
     public fun i64_value(v: &I64): (u64, bool) { (v.magnitude, v.negative) }
 }
