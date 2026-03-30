@@ -1,0 +1,22 @@
+{
+  "name": "@sibyl/core",
+  "version": "1.0.0",
+  "description": "Sibyl — The Predictor. On-chain oracle for Sui. Timestreams, Chronicoms, and prophecy.",
+  "type": "module",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "keywords": ["sui", "oracle", "sibyl", "move", "timestream", "chronicom", "defi", "price-feed"],
+  "author": "brando.sui",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arbuthnot-eth/Sibyl"
+  },
+  "files": [
+    "sources/",
+    "Move.toml",
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ]
+}
